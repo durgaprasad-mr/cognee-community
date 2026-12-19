@@ -36,18 +36,26 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       has-secrets: ${{ steps.check.outputs.has-secrets }}
+      has-scrapegraph-key: ${{ steps.check.outputs.has-scrapegraph-key }}
     steps:
-      - name: Check for LLM/embedding secrets
+      - name: Check for integration credentials
         id: check
         env:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           EMBEDDING_API_KEY: ${{ secrets.EMBEDDING_API_KEY }}
+          SGAI_API_KEY: ${{ secrets.SGAI_API_KEY }}
         run: |
           if [ -n "$LLM_API_KEY" ] && [ -n "$EMBEDDING_API_KEY" ]; then
             echo "has-secrets=true" >> "$GITHUB_OUTPUT"
           else
             echo "has-secrets=false" >> "$GITHUB_OUTPUT"
             echo "::notice::LLM/embedding secrets not configured; skipping credential-dependent integration suites."
+          fi
+          if [ -n "$SGAI_API_KEY" ]; then
+            echo "has-scrapegraph-key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-scrapegraph-key=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SGAI_API_KEY is not configured; skipping the ScrapeGraph examples."
           fi
 
   test-vector-databases:
@@ -131,7 +139,7 @@ jobs:
   test-community-tasks:
     name: Test Community Tasks
     needs: check-secrets
-    if: needs.check-secrets.outputs.has-secrets == 'true'
+    if: needs.check-secrets.outputs.has-secrets == 'true' && needs.check-secrets.outputs.has-scrapegraph-key == 'true'
     uses: ./.github/workflows/community_task_tests.yml
     with:
       python-version: ${{ inputs.python-version || '3.11.x' }}
@@ -150,7 +158,7 @@ jobs:
   summary:
     name: Test Summary
     runs-on: ubuntu-22.04
-    needs: [contract-tests, test-vector-databases, test-graph-databases, test-community-pipelines, test-community-retrievers]
+    needs: [check-secrets, contract-tests, test-vector-databases, test-graph-databases, test-community-pipelines, test-community-retrievers, test-community-tasks]
     if: always()
     steps:
       - name: Test Results Summary
@@ -163,13 +171,16 @@ jobs:
           echo "| Graph Databases | ${{ needs.test-graph-databases.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Pipelines | ${{ needs.test-community-pipelines.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Retrievers | ${{ needs.test-community-retrievers.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Tasks | ${{ needs.test-community-tasks.result }} |" >> $GITHUB_STEP_SUMMARY
 
           ok() { [ "$1" = "success" ] || [ "$1" = "skipped" ]; }
-          if [ "${{ needs.contract-tests.result }}" = "success" ] &&
+          if [ "${{ needs.check-secrets.result }}" = "success" ] &&
+             [ "${{ needs.contract-tests.result }}" = "success" ] &&
              ok "${{ needs.test-vector-databases.result }}" &&
              ok "${{ needs.test-graph-databases.result }}" &&
              ok "${{ needs.test-community-pipelines.result }}" &&
-             ok "${{ needs.test-community-retrievers.result }}"; then
+             ok "${{ needs.test-community-retrievers.result }}" &&
+             ok "${{ needs.test-community-tasks.result }}"; then
             echo "✅ All community tests passed (credential-dependent suites may be skipped when secrets are not configured)!"
             exit 0
           else
